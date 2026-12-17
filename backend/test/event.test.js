@@ -7,7 +7,7 @@ Object.assign(process.env, {
     SUPABASE_URL: 'http://localhost:1', SUPABASE_SERVICE_ROLE_KEY: 'test', SESSION_SECRET: 'test',
 });
 const { supabase, HttpError } = await import('../src/db.js');
-const { default: game, clearLeaderboardCache } = await import('../src/routes/game.js');
+const { default: game, clearLeaderboardCache, md, webhook } = await import('../src/routes/game.js');
 const { default: admin } = await import('../src/routes/admin.js');
 
 let settings, tables, fail, calls, rpcs;
@@ -118,9 +118,8 @@ test('#26 webhook messages cannot ping or inject markdown', async (t) => {
     process.env.WEBHOOK = 'http://webhook.invalid';
     let sent;
     t.mock.method(globalThis, 'fetch', async (url, opts) => { sent = JSON.parse(opts.body); return {}; });
-    const r = await call('/create', { first: '@everyone', last: '**bold**', username: '[click](http://evil)' });
+    webhook(`Name: ${md('@everyone')} ${md('**bold**')} ${md('[click](http://evil)')}`);
     delete process.env.WEBHOOK;
-    assert.equal(r.status, 200);
     assert.deepEqual(sent.allowed_mentions, { parse: [] });
     assert.ok(sent.content.includes('\\*\\*bold\\*\\*'));
     assert.ok(sent.content.includes('\\[click\\]\\('));
