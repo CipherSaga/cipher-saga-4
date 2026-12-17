@@ -259,6 +259,12 @@ begin
   return jsonb_build_object('correct', false, 'penalty', abs(b.negative_points));
 end $$;
 
+do $$ declare f regprocedure; begin
+  for f in select oid::regprocedure from pg_proc where pronamespace = 'public'::regnamespace and prokind = 'f' loop
+    execute format('alter function %s set search_path = public', f);
+  end loop;
+end $$;
+
 -- Only the backend may call these.
 revoke execute on all functions in schema public from public, anon, authenticated;
 grant execute on all functions in schema public to service_role;
