@@ -1,0 +1,33 @@
+name: cs-staging
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/staging-main'
+    runs-on: ubuntu-latest
+    steps:
+      # Not actions/checkout: it can't check out SHA-256 repositories.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Backend install and syntax check
+        working-directory: backend
+        run: |
+          npm ci
+          find src -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Frontend install and build
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder
+        run: |
+          npm ci
+          npm run build
+      # Add the deploy step here once hosting is decided.
