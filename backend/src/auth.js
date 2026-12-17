@@ -1,10 +1,7 @@
 import { HttpError, q, supabase } from './db.js';
 
 export const ADMIN_EMAILS = [
-    'neerajkohli472@gmail.com',
-    'shreyamohanty.p6@gmail.com',
-    'pratikranjan3011@gmail.com',
-];
+    'shashanksavarkar17@gmail.com'];
 
 export const COOKIE = {
     httpOnly: true,
@@ -13,7 +10,7 @@ export const COOKIE = {
     path: '/',
 };
 
-/** Equivalent of SvelteKit's hooks.server.ts: fills req.locals on every request. */
+/** Fills req.locals on every request. */
 export async function loadLocals(req, res, next) {
     req.locals = {
         userID: null, email: '', userExists: false, userTeam: null,
