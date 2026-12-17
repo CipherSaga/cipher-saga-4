@@ -233,6 +233,10 @@ r.get('/pages/bonus', async (req, res) => {
     const { userID, userTeam, isAdmin } = req.locals;
     if (!isAdmin && (!userID || !userTeam)) return res.json({ questions: [] });
     if (!isAdmin && req.locals.banned) return res.json({ redirect: '/team' });
+    if (!isAdmin) {
+        const settings = await getSettings();
+        if (settings.maintenance_mode || !gameIsLive(settings)) return res.json({ questions: [] });
+    }
 
     const all = await q(supabase.from('bonus_questions').select('*').order('created_at'));
 

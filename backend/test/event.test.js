@@ -65,6 +65,23 @@ test('#22 scan and solve follow the game window and maintenance mode', async () 
     assert.equal((await solve()).status, 200);
 });
 
+test('S22 bonus questions are not readable outside the game window', async () => {
+    tables.teams = { scanned_qr_codes: [] };
+    tables.bonus_questions = [{ id: 'b', title: 'secret title', is_visible: true, qr_string: 'x' }];
+    for (const change of [
+        { game_start_time: '2999-01-01' },
+        { game_start_time: '2000-01-01', game_end_time: '2001-01-01' },
+        { game_end_time: '2999-01-01', maintenance_mode: true },
+    ]) {
+        Object.assign(settings, change);
+        calls = [];
+        assert.deepEqual((await call('/pages/bonus')).body, { questions: [] });
+        assert.ok(!calls.some((c) => c[0] === 'bonus_questions'));
+    }
+    settings.maintenance_mode = false;
+    assert.equal((await call('/pages/bonus')).body.questions[0].title, 'secret title');
+});
+
 test('#22 scanning only matches visible questions', async () => {
     tables.bonus_questions = [];
     assert.equal((await scan()).status, 404);
