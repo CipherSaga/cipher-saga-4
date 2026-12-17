@@ -52,7 +52,7 @@ create table bonus_questions (
   description       text not null,
   hint              text not null default '',
   answer            text not null,
-  qr_string         text not null,
+  qr_string         text not null constraint bonus_questions_qr_string_key unique,
   points            int not null default 0,
   negative_points   int not null default 0,
   image_url         text not null default '',
@@ -60,6 +60,7 @@ create table bonus_questions (
   is_visible        boolean not null default true,
   solved_by_team_id uuid references teams (id) on delete set null,
   solved_at         timestamptz,
+  awarded_points    int,
   creator           uuid,
   created_at        timestamptz not null default now(),
   updated_at        timestamptz not null default now()
@@ -242,9 +243,22 @@ begin
     return jsonb_build_object('correct', false, 'penalty', abs(q.negative_points));
   end if;
   update bonus_questions set is_solved = true, solved_by_team_id = p_team,
-    solved_at = now(), is_visible = false where id = p_question;
+    solved_at = now(), is_visible = false, awarded_points = q.points where id = p_question;
   update teams set bonus_points = bonus_points + q.points where id = p_team;
   return jsonb_build_object('correct', true, 'points', q.points);
+end $$;
+
+create function reset_bonus(p_question text) returns void
+language plpgsql set search_path = public as $$
+declare q bonus_questions;
+begin
+  select * into q from bonus_questions where id = p_question for update;
+  if not found then raise exception 'QUESTION_NOT_FOUND'; end if;
+  if q.is_solved and q.solved_by_team_id is not null then
+    update teams set bonus_points = bonus_points - coalesce(q.awarded_points, q.points) where id = q.solved_by_team_id;
+  end if;
+  update bonus_questions set is_solved = false, solved_by_team_id = null, solved_at = null,
+    awarded_points = null, is_visible = true where id = p_question;
 end $$;
 
 create function claim_bonus(p_user uuid, p_team uuid, p_qr text) returns jsonb
