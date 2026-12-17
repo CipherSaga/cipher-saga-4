@@ -49,7 +49,7 @@ function Game({ data, reload }) {
         setLoading(true);
         const r = await api('/submit', 'POST', { answer: cleaned, questionId: q.uid });
         if (!r.ok) {
-            sendErrorToast('Error submitting', r.status === 503 || r.status === 403 ? r.data.message : 'Something went wrong');
+            sendErrorToast('Error submitting', [403, 429, 503].includes(r.status) ? r.data.message : 'Something went wrong');
         } else if (r.data.correct) {
             sendSuccessToast('Level cleared', 'Your answer was correct');
             setAnswer('');

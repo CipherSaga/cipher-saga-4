@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { COOKIE, requireAdmin } from '../auth.js';
+import { adminToken, COOKIE, requireAdmin } from '../auth.js';
+import { limits } from '../limits.js';
 import { getSettings, HttpError, q, supabase } from '../db.js';
 
 const r = Router();
 const sha = (s) => createHash('sha256').update(String(s)).digest();
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
 
-r.post('/login', (req, res) => {
+r.post('/login', limits.adminLogin, (req, res) => {
     const { isAdminEmail, userID } = req.locals;
     if (!isAdminEmail) throw new HttpError(403, 'Access denied. Your account is not authorised.');
 
@@ -15,7 +16,7 @@ r.post('/login', (req, res) => {
     if (!expected || !timingSafeEqual(sha(req.body?.password ?? ''), sha(expected))) {
         throw new HttpError(401, 'Incorrect password. Please try again.');
     }
-    res.cookie('admin_verified', userID, { ...COOKIE, signed: true, maxAge: 24 * 60 * 60 * 1000 });
+    res.cookie('admin_verified', adminToken(userID), { ...COOKIE, signed: true, maxAge: 24 * 60 * 60 * 1000 });
     res.json({ success: true });
 });
 

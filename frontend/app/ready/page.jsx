@@ -55,6 +55,7 @@ export default function Ready() {
             419: ['Team full', 'Please try another team.'],
             418: ['Already in this team', "You're already in this team."],
             403: ['Already in a team', 'Leave that team first.'],
+            429: ['Too many attempts', 'Please wait a while and try again.'],
         };
         if (r.ok) {
             sendSuccessToast('Team joined', "You're all set!");
