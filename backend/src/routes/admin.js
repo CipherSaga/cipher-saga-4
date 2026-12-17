@@ -2,19 +2,19 @@ import { Router } from 'express';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { adminToken, COOKIE, requireAdmin } from '../auth.js';
 import { limits } from '../limits.js';
+import { parse, schemas } from '../validate.js';
 import { getSettings, HttpError, q, rpc, supabase } from '../db.js';
 import { clearLeaderboardCache } from './game.js';
 
 const r = Router();
 const sha = (s) => createHash('sha256').update(String(s)).digest();
-const str = (v) => (typeof v === 'string' ? v.trim() : '');
 
 r.post('/login', limits.adminLogin, (req, res) => {
     const { isAdminEmail, userID } = req.locals;
     if (!isAdminEmail) throw new HttpError(403, 'Access denied. Your account is not authorised.');
 
     const expected = process.env.ADMIN_PASSWORD;
-    if (!expected || !timingSafeEqual(sha(req.body?.password ?? ''), sha(expected))) {
+    if (!expected || !timingSafeEqual(sha(parse(schemas.adminLogin, req.body).password), sha(expected))) {
         throw new HttpError(401, 'Incorrect password. Please try again.');
     }
     res.cookie('admin_verified', adminToken(userID), { ...COOKIE, signed: true, maxAge: 24 * 60 * 60 * 1000 });
@@ -43,17 +43,6 @@ r.get('/stats', async (req, res) => {
 
 // ---------- levels ----------
 
-function levelFields(body, message) {
-    const fields = {
-        prompt: str(body?.prompt),
-        answer: str(body?.answer).toLowerCase(),
-        level: parseInt(body?.level, 10),
-        comment: str(body?.comment),
-    };
-    if (!fields.prompt || !fields.answer || isNaN(fields.level)) throw new HttpError(400, message);
-    return fields;
-}
-
 // teams.level is a counter matched against levels.level, so numbers must stay 1..n.
 // ponytail: check-then-write; the unique index stops racing duplicates, two admins racing could still leave a gap.
 async function assertLevels(change) {
@@ -73,19 +62,19 @@ const writeLevel = (query) => q(query).catch((e) => {
 
 r.get('/questions', async (req, res) => {
     res.json({
-        questions: await q(supabase.from('levels').select('id, prompt, answer, level, comment').order('level')),
+        questions: await q(supabase.from('levels').select('id, prompt, answer, level, comment, files, images').order('level')),
     });
 });
 
 r.post('/questions', async (req, res) => {
-    const fields = levelFields(req.body, 'Prompt, answer, and level are required.');
+    const fields = parse(schemas.level, req.body);
     await assertLevels((rows) => [...rows, fields]);
     await writeLevel(supabase.from('levels').insert({ ...fields, creator: req.locals.userID }));
     res.json({ success: true });
 });
 
 r.put('/questions/:id', async (req, res) => {
-    const fields = levelFields(req.body, 'All fields are required.');
+    const fields = parse(schemas.level, req.body);
     await assertLevels((rows) => (rows.some((l) => l.id === req.params.id && l.level === fields.level)
         ? null // number unchanged: always allow fixing a prompt or answer
         : rows.map((l) => (l.id === req.params.id ? fields : l))));
@@ -102,20 +91,8 @@ r.delete('/questions/:id', async (req, res) => {
 // ---------- bonus questions ----------
 
 function bonusFields(body) {
-    const fields = {
-        title: str(body?.title),
-        description: str(body?.description),
-        hint: str(body?.hint),
-        answer: str(body?.answer).toLowerCase(),
-        qr_string: str(body?.qrString),
-        points: parseInt(body?.points, 10),
-        negative_points: parseInt(body?.negative_points, 10) || 0,
-        image_url: str(body?.imageUrl),
-    };
-    if (!fields.title || !fields.description || !fields.answer || !fields.qr_string || isNaN(fields.points)) {
-        throw new HttpError(400, 'Title, description, answer, QR string, and points are required.');
-    }
-    return fields;
+    const { qrString, imageUrl, ...rest } = parse(schemas.bonus, body);
+    return { ...rest, qr_string: qrString, image_url: imageUrl };
 }
 
 const writeBonus = (query) => q(query).catch((e) => {
@@ -158,7 +135,7 @@ r.put('/bonus/:id', async (req, res) => {
 
 r.post('/bonus/:id/toggle', async (req, res) => {
     await q(supabase.from('bonus_questions')
-        .update({ is_visible: !req.body?.isVisible }).eq('id', req.params.id));
+        .update({ is_visible: !parse(schemas.toggle, req.body).isVisible }).eq('id', req.params.id));
     res.json({ success: true });
 });
 
@@ -171,21 +148,6 @@ r.post('/bonus/:id/reset', async (req, res) => {
 r.delete('/bonus/:id', async (req, res) => {
     await q(supabase.from('bonus_questions').delete().eq('id', req.params.id));
     res.json({ success: true });
-});
-
-r.post('/seed_bonus', async (req, res) => {
-    await q(supabase.from('bonus_questions').upsert({
-        id: 'sample_bonus_01',
-        qr_string: 'secret_qr_code_xyz123',
-        title: 'The Hidden Cipher',
-        description: 'Find the message hidden in the main hall.',
-        hint: 'Look under the blue carpet.',
-        answer: 'blue',
-        points: 50,
-        is_solved: false,
-        is_visible: true,
-    }));
-    res.json({ success: true, message: "Seeded 'sample_bonus_01' into bonus_questions." });
 });
 
 // ---------- teams ----------
@@ -233,15 +195,13 @@ r.get('/settings', async (req, res) => {
 });
 
 r.put('/settings', async (req, res) => {
-    const start = new Date(str(req.body?.gameStartTime));
-    const end = new Date(str(req.body?.gameEndTime));
-    if (isNaN(start) || isNaN(end)) throw new HttpError(400, 'Start and end times are required.');
+    const s = parse(schemas.settings, req.body);
 
     await q(supabase.from('site_settings').upsert({
         id: 'main',
-        game_start_time: start, game_end_time: end,
-        maintenance_mode: !!req.body.maintenanceMode,
-        maintenance_message: str(req.body.maintenanceMessage),
+        game_start_time: new Date(s.gameStartTime), game_end_time: new Date(s.gameEndTime),
+        maintenance_mode: s.maintenanceMode,
+        maintenance_message: s.maintenanceMessage,
         updated_at: new Date(), updated_by: req.locals.userID,
     }));
     res.json({ success: true });
