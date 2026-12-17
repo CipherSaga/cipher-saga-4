@@ -6,7 +6,7 @@ import { Input } from '@/components/ui';
 import { api, sendErrorToast, sendSuccessToast, useData } from '@/lib/api';
 
 export default function Play() {
-    const [data] = useData('/pages/play');
+    const [data, reload] = useData('/pages/play');
     useEffect(() => { document.title = 'Cipher Saga 3.0 - Play'; }, []);
     if (!data) return null;
     if (data.maintenance !== undefined) {
@@ -17,14 +17,17 @@ export default function Play() {
             </div>
         );
     }
-    return <Game data={data} />;
+    // Remounts when the team's level changes, which re-selects the current level.
+    return <Game key={data.teamData.level} data={data} reload={reload} />;
 }
 
-function Game({ data }) {
-    const { questions } = data;
-    const [teamData, setTeamData] = useState(data.teamData);
+function Game({ data, reload }) {
+    const { questions, teamData } = data;
     const [logs, setLogs] = useState(data.logs);
-    const [curr, setCurr] = useState(0);
+    const [curr, setCurr] = useState(() => {
+        const i = questions.findIndex((x) => x.level === teamData.level);
+        return i === -1 ? Math.max(questions.length - 1, 0) : i;
+    });
     const [answer, setAnswer] = useState('');
     const [loading, setLoading] = useState(false);
     const logsModal = useRef(null);
@@ -50,13 +53,7 @@ function Game({ data }) {
         } else if (r.data.correct) {
             sendSuccessToast('Level cleared', 'Your answer was correct');
             setAnswer('');
-            setTeamData((t) => ({
-                ...t,
-                level: (t.level || 0) + 1,
-                completed_levels: [...(t.completed_levels || []), q.uid],
-            }));
-            setLogs((l) => [{ type: 'correct_answer', entered: cleaned }, ...l]);
-            if (curr < questions.length - 1) setCurr(curr + 1);
+            await reload();
         } else {
             sendErrorToast('Wrong answer', 'Give it another shot');
             setLogs((l) => [{ type: 'wrong_answer', entered: cleaned }, ...l]);
@@ -82,7 +79,7 @@ function Game({ data }) {
                         <ArrowLeft className="w-4 h-4 md:w-6 md:h-6" />
                     </button>
                     <span className={`btn btn-ghost text-sm md:text-xl shrink-0 px-2 ${solved ? 'text-primary' : ''}`}>
-                        Level {q.level}/{questions.length}
+                        Level {q.level}/{data.totalLevels}
                     </span>
                     <button className="btn btn-square btn-sm md:btn-md shrink-0" disabled={curr === questions.length - 1 || !solved} onClick={() => setCurr(curr + 1)} aria-label="Next level">
                         {solved ? <ArrowRight className="w-4 h-4 md:w-6 md:h-6" /> : <Lock className="w-4 h-4 md:w-6 md:h-6" />}
