@@ -47,3 +47,7 @@ The browser only talks to Next.js. `/api/*` is rewritten to Express, which holds
 
 - Backend: `npm start`, with the variables from `.env.example` plus `NODE_ENV=production` (marks cookies Secure).
 - Frontend: `npm run build && npm start`. `BACKEND_URL` is read **at build time**, so set it before building.
+
+## Sign-in
+
+Only Google sign-in is accepted. In the Supabase dashboard, disable the **Email** provider under Authentication > Sign In / Providers, and leave every provider other than Google off.

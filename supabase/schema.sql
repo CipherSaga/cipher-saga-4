@@ -106,7 +106,37 @@ alter table bonuses         enable row level security;
 alter table logs            enable row level security;
 alter table site_settings   enable row level security;
 
+create table session_versions (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  version int not null default 0
+);
+alter table session_versions enable row level security;
+
 -- Functions below replace the Firestore transactions. Each call is atomic.
+
+create function revoke_sessions(p_user uuid) returns void
+language sql set search_path = public as $$
+  insert into session_versions as s (user_id, version) values (p_user, 1)
+  on conflict (user_id) do update set version = s.version + 1;
+$$;
+
+create function revoke_sessions_on_ban() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  perform revoke_sessions(id) from users where team = new.id;
+  return null;
+end $$;
+
+create trigger teams_revoke_sessions_on_ban
+  after update of banned on teams
+  for each row when (new.banned and not old.banned)
+  execute function revoke_sessions_on_ban();
+
+-- Prize eligibility. Add official subdomains to the list explicitly.
+create function is_gsv_email(p_email text) returns boolean
+language sql immutable set search_path = public as $$
+  select coalesce(lower(substring(p_email from '@([^@]*)$')) = any (array['gsv.ac.in']), false);
+$$;
 
 create function add_log(p_team uuid, p_data jsonb) returns void
 language sql as $$
@@ -122,7 +152,7 @@ begin
   if not found or u.team is not null then raise exception 'UNAUTHORIZED'; end if;
   begin
     insert into teams (team_name, code, owner, gsv_verified)
-      values (p_name, p_code, p_user, u.email like '%gsv.ac.in') returning id into v_id;
+      values (p_name, p_code, p_user, is_gsv_email(u.email)) returning id into v_id;
   exception when unique_violation then
     get stacked diagnostics v_constraint = constraint_name;
     if v_constraint = 'teams_team_name_key' then raise exception 'NAME_TAKEN'; end if;
@@ -143,7 +173,7 @@ begin
   if (select count(*) from users where team = t.id) >= 3 then raise exception 'FULL'; end if;
   if u.team = t.id then raise exception 'ALREADY_IN_THIS_TEAM'; end if;
   if u.team is not null then raise exception 'ALREADY_IN_A_TEAM'; end if;
-  if u.email not like '%gsv.ac.in' then
+  if not is_gsv_email(u.email) then
     update teams set gsv_verified = false where id = t.id;
   end if;
   update users set team = t.id, joined_at = now() where id = p_user;
@@ -164,7 +194,7 @@ begin
   else
     update teams set
       owner = (select id from users where team = v_team order by joined_at limit 1),
-      gsv_verified = not exists (select 1 from users where team = v_team and email not like '%gsv.ac.in')
+      gsv_verified = not exists (select 1 from users where team = v_team and not is_gsv_email(email))
     where id = v_team;
   end if;
 end $$;
