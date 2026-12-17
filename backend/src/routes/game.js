@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { randomInt } from 'node:crypto';
+import { limits } from '../limits.js';
 import { getSettings, HttpError, q, rpc, supabase } from '../db.js';
 
 const r = Router();
@@ -74,7 +75,7 @@ r.post('/team/create', async (req, res) => {
     res.json({ success: true });
 });
 
-r.post('/team/join', async (req, res) => {
+r.post('/team/join', limits.join, async (req, res) => {
     const { userID, userExists, userTeam } = req.locals;
     if (!userID || !userExists) throw new HttpError(401, 'Unauthorized');
 
@@ -113,7 +114,7 @@ r.post('/team/leave', async (req, res) => {
 
 // ---------- main game ----------
 
-r.post('/submit', async (req, res) => {
+r.post('/submit', limits.submit, async (req, res) => {
     const { userID, userExists, userTeam, isAdmin } = req.locals;
     if (!userTeam || !userExists || !userID) throw new HttpError(401, 'Join a team first');
     assertNotBanned(req.locals);
@@ -143,7 +144,7 @@ r.post('/submit', async (req, res) => {
 
 // ---------- bonus hunt ----------
 
-r.post('/bonus/scan', requireTeam, async (req, res) => {
+r.post('/bonus/scan', limits.bonusScan, requireTeam, async (req, res) => {
     const { qrString } = req.body ?? {};
     if (!qrString || typeof qrString !== 'string') {
         throw new HttpError(400, 'Bad Request: Missing or invalid qrString.');
@@ -158,7 +159,7 @@ r.post('/bonus/scan', requireTeam, async (req, res) => {
     res.json({ success: true, message: 'QR Code scanned successfully.', hint: question.hint });
 });
 
-r.post('/bonus/solve', requireTeam, async (req, res) => {
+r.post('/bonus/solve', limits.bonusSolve, requireTeam, async (req, res) => {
     const { questionId, answer } = req.body ?? {};
     if (!questionId || typeof questionId !== 'string') {
         throw new HttpError(400, 'Bad Request: Missing or invalid questionId.');
@@ -184,7 +185,7 @@ r.post('/bonus/solve', requireTeam, async (req, res) => {
     res.json({ success: true, message: `Correct answer! +${result.points} points added.` });
 });
 
-r.post('/bonus/claim', requireTeam, async (req, res) => {
+r.post('/bonus/claim', limits.bonusScan, requireTeam, async (req, res) => {
     const { qrCode } = req.body ?? {};
     if (!qrCode || typeof qrCode !== 'string') throw new HttpError(400, 'Missing QR code');
 
@@ -206,7 +207,7 @@ r.post('/bonus/claim', requireTeam, async (req, res) => {
     });
 });
 
-r.post('/bonus/submit', requireTeam, async (req, res) => {
+r.post('/bonus/submit', limits.bonusSolve, requireTeam, async (req, res) => {
     const { qrCode, answer } = req.body ?? {};
     if (!qrCode || !answer || typeof qrCode !== 'string' || typeof answer !== 'string') {
         throw new HttpError(400, 'Missing ID or Answer');
