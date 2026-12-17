@@ -9,7 +9,11 @@ jobs:
     if: github.ref == 'refs/heads/staging-main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # Not actions/checkout: it can't check out SHA-256 repositories.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
       - uses: actions/setup-node@v4
         with:
           node-version: 22
