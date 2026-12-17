@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { randomInt } from 'node:crypto';
 import { limits } from '../limits.js';
+import { parse, schemas } from '../validate.js';
 import { getSettings, HttpError, q, rpc, supabase } from '../db.js';
 
 const r = Router();
 
-function webhook(content) {
+export function webhook(content) {
     if (!process.env.WEBHOOK) return;
     fetch(process.env.WEBHOOK, {
         method: 'POST',
@@ -15,7 +16,7 @@ function webhook(content) {
 }
 
 /** User-supplied text for a Discord message: one line, no markdown. */
-const md = (s) => s.replace(/\s+/g, ' ').replace(/[\\`*_~|<>[\]()#-]/g, '\\$&');
+export const md = (s) => s.replace(/\s+/g, ' ').replace(/[\\`*_~|<>[\]()#-]/g, '\\$&');
 
 function teamCode() {
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -53,12 +54,7 @@ r.post('/create', async (req, res) => {
     const { userID, email } = req.locals;
     if (!userID) throw new HttpError(401, 'Unauthorized');
 
-    let { first, last, username } = req.body ?? {};
-    if (typeof first !== 'string' || typeof last !== 'string' || typeof username !== 'string') {
-        throw new HttpError(400, 'Invalid request');
-    }
-    username = username.toLowerCase().trim();
-    if (!first || !last || !username) throw new HttpError(400, 'Invalid request');
+    const { first, last, username } = parse(schemas.profile, req.body);
 
     const { error } = await supabase.from('users').insert({ id: userID, first, last, username, email });
     if (error?.code === '23505') throw new HttpError(409, 'Username already exists');
@@ -72,9 +68,7 @@ r.post('/team/create', async (req, res) => {
     const { userID, userExists, userTeam } = req.locals;
     if (!userID || !userExists || userTeam !== null) throw new HttpError(401, 'Unauthorized');
 
-    let { teamName } = req.body ?? {};
-    if (typeof teamName !== 'string' || teamName.trim() === '') throw new HttpError(400, 'Bad Request');
-    teamName = teamName.toLowerCase();
+    const { teamName } = parse(schemas.teamCreate, req.body);
 
     await rpc('create_team', { p_user: userID, p_name: teamName, p_code: teamCode() }, {
         UNAUTHORIZED: [401, 'Unauthorized'],
@@ -90,9 +84,7 @@ r.post('/team/join', limits.join, async (req, res) => {
     const { userID, userExists, userTeam } = req.locals;
     if (!userID || !userExists) throw new HttpError(401, 'Unauthorized');
 
-    let { inviteCode } = req.body ?? {};
-    if (typeof inviteCode !== 'string' || inviteCode.trim() === '') throw new HttpError(400, 'Bad Request');
-    inviteCode = inviteCode.toLowerCase().trim();
+    const { inviteCode } = parse(schemas.teamJoin, req.body);
 
     if (userTeam !== null) throw new HttpError(403, 'Already in a team');
 
@@ -130,10 +122,7 @@ r.post('/submit', limits.submit, requireTeam, requireGameOpen, async (req, res) 
     if (!userTeam || !userExists || !userID) throw new HttpError(401, 'Join a team first');
     assertNotBanned(req.locals);
 
-    let { questionId, answer } = req.body ?? {};
-    if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'Invalid questionId');
-    if (!answer || typeof answer !== 'string') throw new HttpError(400, 'Invalid answer');
-    answer = answer.toLowerCase().trim();
+    const { questionId, answer } = parse(schemas.submit, req.body);
 
     const correct = await rpc(
         'submit_answer',
@@ -150,10 +139,7 @@ r.post('/submit', limits.submit, requireTeam, requireGameOpen, async (req, res) 
 // ---------- bonus hunt ----------
 
 r.post('/bonus/scan', limits.bonusScan, requireTeam, requireGameOpen, async (req, res) => {
-    const { qrString } = req.body ?? {};
-    if (!qrString || typeof qrString !== 'string') {
-        throw new HttpError(400, 'Bad Request: Missing or invalid qrString.');
-    }
+    const { qrString } = parse(schemas.bonusScan, req.body);
 
     const [question] = await q(
         supabase.from('bonus_questions').select('hint').eq('qr_string', qrString).eq('is_visible', true).limit(1),
@@ -165,13 +151,7 @@ r.post('/bonus/scan', limits.bonusScan, requireTeam, requireGameOpen, async (req
 });
 
 r.post('/bonus/solve', limits.bonusSolve, requireTeam, requireGameOpen, async (req, res) => {
-    const { questionId, answer } = req.body ?? {};
-    if (!questionId || typeof questionId !== 'string') {
-        throw new HttpError(400, 'Bad Request: Missing or invalid questionId.');
-    }
-    if (!answer || typeof answer !== 'string') {
-        throw new HttpError(400, 'Bad Request: Missing or invalid answer.');
-    }
+    const { questionId, answer } = parse(schemas.bonusSolve, req.body);
 
     const result = await rpc(
         'solve_bonus',
@@ -188,47 +168,6 @@ r.post('/bonus/solve', limits.bonusSolve, requireTeam, requireGameOpen, async (r
         return res.status(400).json({ success: false, message: `Incorrect answer. Penalty: -${result.penalty} pts.` });
     }
     res.json({ success: true, message: `Correct answer! +${result.points} points added.` });
-});
-
-r.post('/bonus/claim', limits.bonusScan, requireTeam, requireGameOpen, async (req, res) => {
-    const { qrCode } = req.body ?? {};
-    if (!qrCode || typeof qrCode !== 'string') throw new HttpError(400, 'Missing QR code');
-
-    const result = await rpc(
-        'claim_bonus',
-        { p_user: req.locals.userID, p_team: req.locals.userTeam, p_qr: qrCode },
-        {
-            BONUS_NOT_FOUND: [404, 'Invalid QR Code'],
-            ALREADY_CLAIMED: [409, 'This bonus has already been snatched by another team!'],
-        },
-    );
-    res.json({
-        success: true,
-        message: result.alreadyClaimedByUs
-            ? 'You already scanned this! Check your active bonuses.'
-            : 'Bonus Locked! Answer the question now.',
-        hint: result.hint,
-        question: result.question,
-    });
-});
-
-r.post('/bonus/submit', limits.bonusSolve, requireTeam, requireGameOpen, async (req, res) => {
-    const { qrCode, answer } = req.body ?? {};
-    if (!qrCode || !answer || typeof qrCode !== 'string' || typeof answer !== 'string') {
-        throw new HttpError(400, 'Missing ID or Answer');
-    }
-
-    const result = await rpc(
-        'submit_bonus',
-        { p_user: req.locals.userID, p_team: req.locals.userTeam, p_qr: qrCode, p_answer: answer },
-        { BONUS_NOT_FOUND: [404, 'Bonus not found'], NOT_OWNER: [403, 'You have not scanned this bonus yet.'] },
-    );
-    if (result.alreadySolved) return res.json({ success: true, message: 'Already solved!' });
-    res.json({
-        success: true,
-        correct: result.correct,
-        message: result.correct ? `Correct! +${result.points} points.` : `Wrong! -${result.penalty} points.`,
-    });
 });
 
 // ---------- page data (the old +page.server.ts loaders) ----------
