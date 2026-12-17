@@ -10,9 +10,12 @@ function webhook(content) {
     fetch(process.env.WEBHOOK, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
     }).catch((e) => console.error('Webhook error:', e));
 }
+
+/** User-supplied text for a Discord message: one line, no markdown. */
+const md = (s) => s.replace(/\s+/g, ' ').replace(/[\\`*_~|<>[\]()#-]/g, '\\$&');
 
 function teamCode() {
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -22,6 +25,14 @@ function teamCode() {
 function gameIsLive(s) {
     const now = new Date();
     return now >= new Date(s.game_start_time) && now <= new Date(s.game_end_time);
+}
+
+async function requireGameOpen(req, res, next) {
+    if (req.locals.isAdmin) return next();
+    const settings = await getSettings();
+    if (settings.maintenance_mode) throw new HttpError(503, settings.maintenance_message);
+    if (!gameIsLive(settings)) throw new HttpError(405, 'Event not active');
+    next();
 }
 
 function assertNotBanned({ banned, isAdmin }) {
@@ -53,7 +64,7 @@ r.post('/create', async (req, res) => {
     if (error?.code === '23505') throw new HttpError(409, 'Username already exists');
     if (error) throw error;
 
-    webhook(`**New User**\nName: ${first} ${last}\nUsername: ${username}`);
+    webhook(`**New User**\nName: ${md(first)} ${md(last)}\nUsername: ${md(username)}`);
     res.json({ success: true });
 });
 
@@ -71,7 +82,7 @@ r.post('/team/create', async (req, res) => {
         COLLISION: [409, 'System busy, please try again'],
     });
 
-    webhook(`**New Team Created**\nName: ${teamName}`);
+    webhook(`**New Team Created**\nName: ${md(teamName)}`);
     res.json({ success: true });
 });
 
@@ -114,8 +125,8 @@ r.post('/team/leave', async (req, res) => {
 
 // ---------- main game ----------
 
-r.post('/submit', limits.submit, async (req, res) => {
-    const { userID, userExists, userTeam, isAdmin } = req.locals;
+r.post('/submit', limits.submit, requireTeam, requireGameOpen, async (req, res) => {
+    const { userID, userExists, userTeam } = req.locals;
     if (!userTeam || !userExists || !userID) throw new HttpError(401, 'Join a team first');
     assertNotBanned(req.locals);
 
@@ -123,12 +134,6 @@ r.post('/submit', limits.submit, async (req, res) => {
     if (!questionId || typeof questionId !== 'string') throw new HttpError(400, 'Invalid questionId');
     if (!answer || typeof answer !== 'string') throw new HttpError(400, 'Invalid answer');
     answer = answer.toLowerCase().trim();
-
-    if (!isAdmin) {
-        const settings = await getSettings();
-        if (settings.maintenance_mode) throw new HttpError(503, settings.maintenance_message);
-        if (!gameIsLive(settings)) throw new HttpError(405, 'Event not active');
-    }
 
     const correct = await rpc(
         'submit_answer',
@@ -144,14 +149,14 @@ r.post('/submit', limits.submit, async (req, res) => {
 
 // ---------- bonus hunt ----------
 
-r.post('/bonus/scan', limits.bonusScan, requireTeam, async (req, res) => {
+r.post('/bonus/scan', limits.bonusScan, requireTeam, requireGameOpen, async (req, res) => {
     const { qrString } = req.body ?? {};
     if (!qrString || typeof qrString !== 'string') {
         throw new HttpError(400, 'Bad Request: Missing or invalid qrString.');
     }
 
     const [question] = await q(
-        supabase.from('bonus_questions').select('hint').eq('qr_string', qrString).limit(1),
+        supabase.from('bonus_questions').select('hint').eq('qr_string', qrString).eq('is_visible', true).limit(1),
     );
     if (!question) throw new HttpError(404, 'Invalid QR Code.');
 
@@ -159,7 +164,7 @@ r.post('/bonus/scan', limits.bonusScan, requireTeam, async (req, res) => {
     res.json({ success: true, message: 'QR Code scanned successfully.', hint: question.hint });
 });
 
-r.post('/bonus/solve', limits.bonusSolve, requireTeam, async (req, res) => {
+r.post('/bonus/solve', limits.bonusSolve, requireTeam, requireGameOpen, async (req, res) => {
     const { questionId, answer } = req.body ?? {};
     if (!questionId || typeof questionId !== 'string') {
         throw new HttpError(400, 'Bad Request: Missing or invalid questionId.');
@@ -185,7 +190,7 @@ r.post('/bonus/solve', limits.bonusSolve, requireTeam, async (req, res) => {
     res.json({ success: true, message: `Correct answer! +${result.points} points added.` });
 });
 
-r.post('/bonus/claim', limits.bonusScan, requireTeam, async (req, res) => {
+r.post('/bonus/claim', limits.bonusScan, requireTeam, requireGameOpen, async (req, res) => {
     const { qrCode } = req.body ?? {};
     if (!qrCode || typeof qrCode !== 'string') throw new HttpError(400, 'Missing QR code');
 
@@ -207,7 +212,7 @@ r.post('/bonus/claim', limits.bonusScan, requireTeam, async (req, res) => {
     });
 });
 
-r.post('/bonus/submit', limits.bonusSolve, requireTeam, async (req, res) => {
+r.post('/bonus/submit', limits.bonusSolve, requireTeam, requireGameOpen, async (req, res) => {
     const { qrCode, answer } = req.body ?? {};
     if (!qrCode || !answer || typeof qrCode !== 'string' || typeof answer !== 'string') {
         throw new HttpError(400, 'Missing ID or Answer');
@@ -325,15 +330,21 @@ let leaderboardCache = [];
 let lastFetch = 0;
 const CACHE_TTL = 10 * 60 * 1000;
 
+export function clearLeaderboardCache() {
+    leaderboardCache = [];
+    lastFetch = 0;
+}
+
 r.get('/pages/leaderboard', async (req, res) => {
     try {
         if (!leaderboardCache.length || Date.now() - lastFetch > CACHE_TTL) {
+            // Ranked here because score includes bonus points; the sort is stable, so ties keep last_change order.
+            // ponytail: reads every team, PostgREST caps that at 1000 rows. Move score into a generated column if it grows.
             const rows = await q(
                 supabase.from('teams')
                     .select('team_name, level, bonus_points, gsv_verified, users(count)')
-                    .order('level', { ascending: false })
-                    .order('last_change')
-                    .limit(70),
+                    .eq('banned', false)
+                    .order('last_change'),
             );
             leaderboardCache = rows
                 .map((t) => {
@@ -347,13 +358,14 @@ r.get('/pages/leaderboard', async (req, res) => {
                         gsv: t.gsv_verified,
                     };
                 })
-                .sort((a, b) => b.score - a.score);
+                .sort((a, b) => b.score - a.score)
+                .slice(0, 70);
             lastFetch = Date.now();
         }
         res.json({ leaderboard: leaderboardCache });
     } catch (e) {
         console.error('Leaderboard Load Error:', e);
-        res.json({ leaderboard: leaderboardCache, error: e.message });
+        res.json({ leaderboard: leaderboardCache, error: 'Could not load the leaderboard. Please try again later.' });
     }
 });
 
