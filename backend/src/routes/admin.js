@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { adminToken, COOKIE, requireAdmin } from '../auth.js';
 import { limits } from '../limits.js';
-import { getSettings, HttpError, q, supabase } from '../db.js';
+import { getSettings, HttpError, q, rpc, supabase } from '../db.js';
+import { clearLeaderboardCache } from './game.js';
 
 const r = Router();
 const sha = (s) => createHash('sha256').update(String(s)).digest();
@@ -117,6 +118,10 @@ function bonusFields(body) {
     return fields;
 }
 
+const writeBonus = (query) => q(query).catch((e) => {
+    throw e.code === '23505' ? new HttpError(409, 'QR string is already used by another question') : e;
+});
+
 r.get('/bonus', async (req, res) => {
     const [questions, teams] = await Promise.all([
         q(supabase.from('bonus_questions').select('*').order('created_at')),
@@ -141,12 +146,12 @@ r.get('/bonus', async (req, res) => {
 });
 
 r.post('/bonus', async (req, res) => {
-    await q(supabase.from('bonus_questions').insert({ ...bonusFields(req.body), creator: req.locals.userID }));
+    await writeBonus(supabase.from('bonus_questions').insert({ ...bonusFields(req.body), creator: req.locals.userID }));
     res.json({ success: true });
 });
 
 r.put('/bonus/:id', async (req, res) => {
-    await q(supabase.from('bonus_questions')
+    await writeBonus(supabase.from('bonus_questions')
         .update({ ...bonusFields(req.body), updated_at: new Date() }).eq('id', req.params.id));
     res.json({ success: true });
 });
@@ -158,8 +163,8 @@ r.post('/bonus/:id/toggle', async (req, res) => {
 });
 
 r.post('/bonus/:id/reset', async (req, res) => {
-    await q(supabase.from('bonus_questions')
-        .update({ is_solved: false, solved_by_team_id: null, solved_at: null, is_visible: true }).eq('id', req.params.id));
+    await rpc('reset_bonus', { p_question: req.params.id }, { QUESTION_NOT_FOUND: [404, 'Question not found.'] });
+    clearLeaderboardCache();
     res.json({ success: true });
 });
 
@@ -198,17 +203,20 @@ r.get('/teams', async (req, res) => {
 
 r.post('/teams/:id/ban', async (req, res) => {
     await q(supabase.from('teams').update({ banned: true }).eq('id', req.params.id));
+    clearLeaderboardCache();
     res.json({ success: true });
 });
 
 r.post('/teams/:id/unban', async (req, res) => {
     await q(supabase.from('teams').update({ banned: false }).eq('id', req.params.id));
+    clearLeaderboardCache();
     res.json({ success: true });
 });
 
 r.delete('/teams/:id', async (req, res) => {
     // users.team is cleared by the foreign key (on delete set null)
     await q(supabase.from('teams').delete().eq('id', req.params.id));
+    clearLeaderboardCache();
     res.json({ success: true });
 });
 
