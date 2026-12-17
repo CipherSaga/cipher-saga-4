@@ -31,7 +31,7 @@ export function Alert({ result, success = 'Operation successful!' }) {
     );
 }
 
-/** Data for an admin page plus a `run` helper (the old SvelteKit form actions). */
+/** Data for an admin page plus a `run` helper for its mutations. */
 export function useAdmin(path) {
     const [data, reload] = useData('/admin' + path);
     const [result, setResult] = useState(null);

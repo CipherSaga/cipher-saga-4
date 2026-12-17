@@ -38,7 +38,6 @@ The browser only talks to Next.js. `/api/*` is rewritten to Express, which holds
 
 | Cipher Saga 3.0 | Here |
 | --- | --- |
-| `+page.svelte` | `frontend/app/**/page.jsx` |
 | `+page.server.ts`, `api/**/+server.ts` | `backend/src/routes/*.js` |
 | `hooks.server.ts` | `backend/src/auth.js` |
 | Firestore transactions | functions in `supabase/schema.sql` |
