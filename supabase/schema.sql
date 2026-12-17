@@ -37,7 +37,7 @@ create table levels (
   id         text primary key default gen_random_uuid()::text,
   prompt     text not null,
   answer     text not null,
-  level      int not null,
+  level      int not null constraint levels_level_key unique constraint levels_level_positive check (level >= 1),
   comment    text not null default '',
   files      jsonb not null default '[]',
   images     jsonb not null default '[]',
@@ -171,13 +171,14 @@ end $$;
 
 create function submit_answer(p_user uuid, p_team uuid, p_question text, p_answer text) returns boolean
 language plpgsql as $$
-declare t teams; v_answer text; v_correct boolean;
+declare t teams; v_answer text; v_level int; v_correct boolean;
 begin
-  select lower(answer) into v_answer from levels where id = p_question;
+  select lower(answer), level into v_answer, v_level from levels where id = p_question;
   if not found then raise exception 'QUESTION_NOT_FOUND'; end if;
   select * into t from teams where id = p_team for update;
   if not found then raise exception 'TEAM_MISSING'; end if;
   if p_question = any (t.completed_levels) then return true; end if;
+  if v_level <> t.level then raise exception 'LEVEL_LOCKED'; end if;
   v_correct := p_answer = v_answer;
   if v_correct then
     update teams set completed_levels = array_append(completed_levels, p_question),

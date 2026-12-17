@@ -23,8 +23,8 @@ function gameIsLive(s) {
     return now >= new Date(s.game_start_time) && now <= new Date(s.game_end_time);
 }
 
-function assertNotBanned({ banned, isAdminEmail }) {
-    if (banned && !isAdminEmail) throw new HttpError(403, 'Your team is banned.');
+function assertNotBanned({ banned, isAdmin }) {
+    if (banned && !isAdmin) throw new HttpError(403, 'Your team is banned.');
 }
 
 function requireTeam(req, res, next) {
@@ -114,7 +114,7 @@ r.post('/team/leave', async (req, res) => {
 // ---------- main game ----------
 
 r.post('/submit', async (req, res) => {
-    const { userID, userExists, userTeam, isAdminEmail } = req.locals;
+    const { userID, userExists, userTeam, isAdmin } = req.locals;
     if (!userTeam || !userExists || !userID) throw new HttpError(401, 'Join a team first');
     assertNotBanned(req.locals);
 
@@ -123,7 +123,7 @@ r.post('/submit', async (req, res) => {
     if (!answer || typeof answer !== 'string') throw new HttpError(400, 'Invalid answer');
     answer = answer.toLowerCase().trim();
 
-    if (!isAdminEmail) {
+    if (!isAdmin) {
         const settings = await getSettings();
         if (settings.maintenance_mode) throw new HttpError(503, settings.maintenance_message);
         if (!gameIsLive(settings)) throw new HttpError(405, 'Event not active');
@@ -132,7 +132,11 @@ r.post('/submit', async (req, res) => {
     const correct = await rpc(
         'submit_answer',
         { p_user: userID, p_team: userTeam, p_question: questionId, p_answer: answer },
-        { QUESTION_NOT_FOUND: [404, 'Question not found'], TEAM_MISSING: [500, 'Team missing'] },
+        {
+            QUESTION_NOT_FOUND: [404, 'Question not found'],
+            TEAM_MISSING: [500, 'Team missing'],
+            LEVEL_LOCKED: [403, 'This is not your current level.'],
+        },
     );
     res.json({ correct });
 });
@@ -224,8 +228,8 @@ r.post('/bonus/submit', requireTeam, async (req, res) => {
 // ---------- page data (the old +page.server.ts loaders) ----------
 
 r.get('/pages/team', async (req, res) => {
-    const { userTeam, isAdminEmail } = req.locals;
-    if (isAdminEmail) return res.json({ teamInfo: null });
+    const { userTeam, isAdmin } = req.locals;
+    if (isAdmin) return res.json({ teamInfo: null });
     if (!userTeam) return res.json({ redirect: '/ready' });
 
     const t = await q(
@@ -246,7 +250,7 @@ r.get('/pages/team', async (req, res) => {
 });
 
 r.get('/pages/play', async (req, res) => {
-    const { userID, userTeam, banned, isAdminEmail } = req.locals;
+    const { userID, userTeam, banned, isAdmin } = req.locals;
     const empty = { questions: [], teamData: {}, logs: [] };
     if (!userID || !userTeam) return res.json(empty);
 
@@ -260,7 +264,7 @@ r.get('/pages/play', async (req, res) => {
         supabase.from('logs').select('data').eq('team_id', userTeam).order('id'),
     )).map((row) => row.data);
 
-    if (!isAdminEmail) {
+    if (!isAdmin) {
         if (banned) return res.json({ redirect: '/team' });
         const settings = await getSettings();
         if (settings.maintenance_mode) return res.json({ ...empty, maintenance: settings.maintenance_message });
@@ -272,17 +276,22 @@ r.get('/pages/play', async (req, res) => {
         supabase.from('levels').select('id, level, prompt, files, images, comment').order('level'),
     )).map(({ id, ...rest }) => ({ uid: id, ...rest }));
 
-    res.json({ questions: isAdminEmail ? all : all.slice(0, t.level + 1), teamData, logs });
+    res.json({
+        questions: isAdmin ? all : all.filter((l) => l.level <= t.level),
+        totalLevels: all.length,
+        teamData,
+        logs,
+    });
 });
 
 r.get('/pages/bonus', async (req, res) => {
-    const { userID, userTeam, isAdminEmail } = req.locals;
-    if (!isAdminEmail && (!userID || !userTeam)) return res.json({ questions: [] });
-    if (!isAdminEmail && req.locals.banned) return res.json({ redirect: '/team' });
+    const { userID, userTeam, isAdmin } = req.locals;
+    if (!isAdmin && (!userID || !userTeam)) return res.json({ questions: [] });
+    if (!isAdmin && req.locals.banned) return res.json({ redirect: '/team' });
 
     const all = await q(supabase.from('bonus_questions').select('*').order('created_at'));
 
-    if (isAdminEmail) {
+    if (isAdmin) {
         return res.json({
             questions: all.map((d) => ({
                 id: d.id, title: d.title, description: d.description, points: d.points,

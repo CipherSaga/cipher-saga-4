@@ -52,6 +52,23 @@ function levelFields(body, message) {
     return fields;
 }
 
+// teams.level is a counter matched against levels.level, so numbers must stay 1..n.
+// ponytail: check-then-write; the unique index stops racing duplicates, two admins racing could still leave a gap.
+async function assertLevels(change) {
+    const rows = await q(supabase.from('levels').select('id, level'));
+    const next = change(rows);
+    if (next === null) return;
+    const nums = next.map((l) => l.level).sort((x, y) => x - y);
+    if (new Set(nums).size !== nums.length) throw new HttpError(409, 'A question with this level number already exists.');
+    if (!nums.every((n, i) => n === i + 1)) {
+        throw new HttpError(400, 'Level numbers must run 1, 2, 3... with no gaps. Add or delete at the highest level.');
+    }
+}
+
+const writeLevel = (query) => q(query).catch((e) => {
+    throw e.code === '23505' ? new HttpError(409, 'A question with this level number already exists.') : e;
+});
+
 r.get('/questions', async (req, res) => {
     res.json({
         questions: await q(supabase.from('levels').select('id, prompt, answer, level, comment').order('level')),
@@ -60,17 +77,22 @@ r.get('/questions', async (req, res) => {
 
 r.post('/questions', async (req, res) => {
     const fields = levelFields(req.body, 'Prompt, answer, and level are required.');
-    await q(supabase.from('levels').insert({ ...fields, creator: req.locals.userID }));
+    await assertLevels((rows) => [...rows, fields]);
+    await writeLevel(supabase.from('levels').insert({ ...fields, creator: req.locals.userID }));
     res.json({ success: true });
 });
 
 r.put('/questions/:id', async (req, res) => {
     const fields = levelFields(req.body, 'All fields are required.');
-    await q(supabase.from('levels').update({ ...fields, updated_at: new Date() }).eq('id', req.params.id));
+    await assertLevels((rows) => (rows.some((l) => l.id === req.params.id && l.level === fields.level)
+        ? null // number unchanged: always allow fixing a prompt or answer
+        : rows.map((l) => (l.id === req.params.id ? fields : l))));
+    await writeLevel(supabase.from('levels').update({ ...fields, updated_at: new Date() }).eq('id', req.params.id));
     res.json({ success: true });
 });
 
 r.delete('/questions/:id', async (req, res) => {
+    await assertLevels((rows) => rows.filter((l) => l.id !== req.params.id));
     await q(supabase.from('levels').delete().eq('id', req.params.id));
     res.json({ success: true });
 });
